@@ -29,12 +29,12 @@ class Client:
         self.uploads.append((path, file_name, Path(path).read_bytes()))
         return SimpleNamespace(name=file_name)
 
-    async def send_file(self, entity, handle, caption=None, reply_to=None, force_document=False):
+    async def send_file(self, entity, handle, caption=None, reply_to=None, force_document=False, **extra):
         if self.fail:
             raise RuntimeError("flood wait")
         self.sends.append(
             {"entity": entity, "name": handle.name, "caption": caption, "reply_to": reply_to,
-             "force_document": force_document}
+             "force_document": force_document, **extra}
         )
         return SimpleNamespace(id=self.message_id)
 
@@ -167,3 +167,33 @@ async def test_edit_staged_file_never_touches_someone_elses_message(monkeypatch,
 
     assert "not sent by this account" in answer and client.edits == []
     assert token in staging._STAGED
+
+
+@pytest.mark.asyncio
+async def test_a_story_goes_as_a_normal_video_with_its_size_and_preview(monkeypatch, tmp_path):
+    client = Client()
+    http = _wire(monkeypatch, tmp_path, client)
+    token = http.post("/inbox?filename=story.mp4", content=b"clip").json()["token"]
+    thumb = http.post("/inbox?filename=story.jpg", content=b"jpg").json()["token"]
+    thumb_path = staging._STAGED[thumb]["path"]
+
+    answer = json.loads(await staging.send_staged_file(chat_id=-1001, token=token, as_media=True, width=1080,
+                                                       height=1920, duration=12.5, thumb_token=thumb))
+
+    assert answer["sent"] is True
+    sent = client.sends[0]
+    assert sent["force_document"] is False and sent["supports_streaming"] is True and sent["caption"] is None
+    a = sent["attributes"][0]
+    assert (a.w, a.h, a.duration) == (1080, 1920, 12.5)
+    assert str(sent["thumb"]) == str(thumb_path)
+    assert thumb not in staging._STAGED and not thumb_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_story_photo_goes_as_a_normal_photo(monkeypatch, tmp_path):
+    client = Client()
+    http = _wire(monkeypatch, tmp_path, client)
+    token = http.post("/inbox?filename=story.jpg", content=b"jpg").json()["token"]
+    await staging.send_staged_file(chat_id=-1001, token=token, as_media=True)
+    sent = client.sends[0]
+    assert sent["force_document"] is False and "attributes" not in sent

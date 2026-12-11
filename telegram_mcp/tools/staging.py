@@ -268,10 +268,19 @@ async def send_staged_file(
     token: str,
     caption: Optional[str] = None,
     reply_to: Optional[int] = None,
+    as_media: bool = False,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+    duration: Optional[float] = None,
+    thumb_token: Optional[str] = None,
     account: str = None,
 ) -> str:
     """
     Send a file a caller put in the inbox (POST /inbox) as a document.
+
+    With as_media true it goes as a normal photo or video instead (Clovis's Instagram stories to his channel,
+    2026-12-11): a video with its own width, height and duration (streamable), and thumb_token another inbox file (a
+    JPEG) as its preview picture. Its bytes are uploaded as they are; Telegram shows a photo at its own photo size.
 
     The file keeps the name it was given at the inbox and is sent as a
     document, so it arrives byte for byte, never recompressed. It is deleted
@@ -294,18 +303,38 @@ async def send_staged_file(
         cl = get_client(account)
         entity = await resolve_entity(chat_id, cl)
         handle = await cl.upload_file(str(item["path"]), file_name=item["filename"])
+        thumb = None
+        if as_media and thumb_token:
+            t = _STAGED.get(str(thumb_token).strip())
+            if t and t.get("inbox") and Path(t["path"]).exists():
+                thumb = str(t["path"])
+        extra = {}
+        if as_media:
+            is_video = str(item["filename"]).lower().endswith((".mp4", ".mov", ".m4v"))
+            if is_video:
+                extra["supports_streaming"] = True
+                if width and height:
+                    extra["attributes"] = [types.DocumentAttributeVideo(
+                        duration=float(duration or 0), w=int(width), h=int(height), supports_streaming=True)]
+                if thumb:
+                    extra["thumb"] = thumb
         sent = await cl.send_file(
             entity,
             handle,
             caption=caption,
             reply_to=int(reply_to) if reply_to else None,
-            force_document=True,
+            force_document=not as_media,
+            **extra,
         )
         message_id = getattr(sent, "id", None)
         if message_id is None:
             return f"Send of {item['filename']} returned no message."
         _STAGED.pop(token, None)
         Path(item["path"]).unlink(missing_ok=True)
+        if thumb_token:
+            t = _STAGED.pop(str(thumb_token).strip(), None)
+            if t:
+                Path(t["path"]).unlink(missing_ok=True)
         return json.dumps(
             {
                 "sent": True,
